@@ -1,0 +1,38 @@
+---
+- name: RHEL System Health Check
+  hosts: all
+  gather_facts: true
+  become: false
+
+  tasks:
+    - name: Display system information
+      ansible.builtin.debug:
+        msg:
+          - "Hostname     : {{ ansible_facts['fqdn'] }}"
+          - "Connected as : {{ ansible_facts['user_id'] }}"
+          - "OS           : {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}"
+          - "Kernel       : {{ ansible_facts['kernel'] }}"
+          - "Architecture : {{ ansible_facts['architecture'] }}"
+          - "Uptime       : {{ ansible_facts['uptime_seconds'] // 86400 }} days"
+
+    - name: Display memory information
+      ansible.builtin.debug:
+        msg:
+          - "Total memory : {{ ansible_facts['memtotal_mb'] }} MB"
+          - "Free memory  : {{ ansible_facts['memfree_mb'] }} MB"
+
+    - name: Display root filesystem information
+      ansible.builtin.debug:
+        msg:
+          - "Filesystem   : {{ item.mount }}"
+          - "Total space  : {{ (item.size_total / 1073741824) | round(1) }} GiB"
+          - "Free space   : {{ (item.size_available / 1073741824) | round(1) }} GiB"
+      loop: "{{ ansible_facts['mounts'] | selectattr('mount', 'equalto', '/') | list }}"
+      loop_control:
+        label: "{{ item.mount }}"
+
+    - name: Display SELinux status
+      ansible.builtin.debug:
+        msg:
+          - "SELinux      : {{ ansible_facts['selinux']['status'] }}"
+          - "Mode         : {{ ansible_facts['selinux']['mode'] | default('N/A') }}"
