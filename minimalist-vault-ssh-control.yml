@@ -1,0 +1,40 @@
+---
+- name: Control SSH certificate issuance for the shared demo
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    ca_file: "{{ lookup('ansible.builtin.env', 'DEMO_CA_FILE') }}"
+    documents:
+      allow: 'path "ssh-client-signer/sign/lab" { capabilities = ["create", "update"] }'
+      deny: 'path "ssh-client-signer/sign/lab" { capabilities = ["deny"] }'
+
+  tasks:
+    - name: Validate the survey and the Vault control credential
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - (issuance_action | default('')) in ['allow', 'deny']
+          - ca_file | length > 0
+          - lookup('ansible.builtin.env', 'DEMO_ROLE_ID') | length > 0
+          - lookup('ansible.builtin.env', 'DEMO_SECRET_ID') | length > 0
+        fail_msg: Select allow or deny in a Run job with vault-demo-control attached.
+
+    - name: "{{ issuance_action | capitalize }} new SSH certificates for labuser in Vault"
+      hashicorp.vault.acl_policy:
+        url: https://vault-persistent-dleroux-vault.apps.aapshared1.tamlab.rdu2.redhat.com
+        namespace: "/"
+        auth_method: approle
+        role_id: "{{ lookup('ansible.builtin.env', 'DEMO_ROLE_ID') }}"
+        secret_id: "{{ lookup('ansible.builtin.env', 'DEMO_SECRET_ID') }}"
+        ca_cert: "{{ ca_file }}"
+        tls_skip_verify: false
+        timeout: 15
+        name: aap-ssh-demo
+        policy: "{{ documents[issuance_action] }}"
+        state: present
+      environment:
+        REQUESTS_CA_BUNDLE: "{{ ca_file }}"
+        NETRC: /dev/null
+      no_log: true
