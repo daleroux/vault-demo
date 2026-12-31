@@ -1,0 +1,93 @@
+---
+- name: Control new SSH certificates for the shared demo
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    vault_url: https://vault-persistent-dleroux-vault.apps.aapshared1.tamlab.rdu2.redhat.com
+    ca_file: "{{ lookup('ansible.builtin.env', 'DEMO_CA_FILE') }}"
+    documents:
+      allow: 'path "ssh-client-signer/sign/lab" { capabilities = ["create", "update"] }'
+      deny: 'path "ssh-client-signer/sign/lab" { capabilities = ["deny"] }'
+    desired: "{{ documents[issuance_action] }}"
+
+  environment:
+    REQUESTS_CA_BUNDLE: "{{ ca_file }}"
+    NETRC: /dev/null
+
+  module_defaults:
+    group/hashicorp.vault.vault:
+      url: "{{ vault_url }}"
+      namespace: "/"
+      ca_cert: "{{ ca_file }}"
+      tls_skip_verify: false
+
+  tasks:
+    - name: Check the survey, job type and vault-demo-control credential
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - (issuance_action | default('')) in ['allow', 'deny']
+          - ca_file | length > 0
+          - lookup('ansible.builtin.env', 'DEMO_ROLE_ID') | length > 0
+          - lookup('ansible.builtin.env', 'DEMO_SECRET_ID') | length > 0
+        fail_msg: Select allow or deny in a Run job with vault-demo-control attached.
+
+    - name: Log in once with the demo-control AppRole
+      hashicorp.vault.auth_login:
+        auth_method: approle
+        auth_params:
+          role_id: "{{ lookup('ansible.builtin.env', 'DEMO_ROLE_ID') }}"
+          secret_id: "{{ lookup('ansible.builtin.env', 'DEMO_SECRET_ID') }}"
+      register: login_result
+      changed_when: false
+      no_log: true
+
+    - name: Manage only the aap-ssh-demo policy
+      module_defaults:
+        hashicorp.vault.acl_policy_info: &demo_policy
+          name: aap-ssh-demo
+          auth_method: token
+          token: "{{ login_result.token_id }}"
+          timeout: 15
+        hashicorp.vault.acl_policy: *demo_policy
+      vars:
+        current_rules: >-
+          {{ current.policies[0].rules | regex_replace('\s+', ' ') | trim }}
+      block:
+        - name: Read the current policy
+          hashicorp.vault.acl_policy_info: {}
+          register: current
+          no_log: true
+
+        - name: Stop if the policy is missing or contains unexpected rules
+          ansible.builtin.assert:
+            that:
+              - current.policies | length == 1
+              - current_rules in documents.values()
+            fail_msg: Ask the lab owner to review aap-ssh-demo before replacing it.
+
+        - name: Update the policy only when the selection differs
+          hashicorp.vault.acl_policy:
+            policy: "{{ desired }}"
+          when: current_rules != desired
+          no_log: true
+
+        - name: Verify the policy after a requested change
+          hashicorp.vault.acl_policy_info: {}
+          when: current_rules != desired
+          register: verified
+          no_log: true
+
+        - name: Confirm the signing decision
+          vars:
+            result: "{{ current if current_rules == desired else verified }}"
+          ansible.builtin.assert:
+            that:
+              - result.policies | length == 1
+              - (result.policies[0].rules | regex_replace('\s+', ' ') | trim) == desired
+            fail_msg: Could not verify aap-ssh-demo in Vault.
+            success_msg: >-
+              Vault policy aap-ssh-demo {{ 'allows' if issuance_action == 'allow' else 'denies' }}
+              new SSH certificates for labuser through the lab role.
